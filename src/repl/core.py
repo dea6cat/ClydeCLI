@@ -220,6 +220,7 @@ _HELP_TEXT = """
 - `/model [provider:model]` - Pick a model with the arrow keys (type to filter), or switch to the one named; saved as default
 - `/models [all|refresh]` - Same picker as /model (hides ones /eval showed don't work; all shows them, refresh re-fetches the lists)
 - `/models local [best|ollama|hf|mlx] [words]` - Find local models on ollama.com and Hugging Face (GGUF, MLX on Apple Silicon) that fit this machine, rated relax / balance / hard, and download one
+- `/models scan [force]` - Scan the GGUF files already on this machine (Ollama, LM Studio, oMLX, HF cache) for hidden malware and poisoned chat templates; force rescans even when cached. A MALICIOUS model is blocked from use
 - `/tune [--ask]` - Find the best Ollama setup for how you use it, keeping quality (the same as `clyde tune`)
 - `/laya` - Laya's status, and how its stuck checks and difficulty scores lined up with how traced turns ended
 - `/council [up N|down N]` - Show every answer from the last cardShuffle council turn with Laya's score, or vote one up or down (votes stay on this machine)
@@ -409,6 +410,10 @@ class ClydeREPL:
             sys.exit(1)
         self.provider, self.model = resolved
         self.provider_name = self.provider.name
+        # Warn (never block) at startup when the default model's file fails the scan; /model switches are gated.
+        from src.security import model_gate
+        for line in model_gate.check_ref(self.provider_name, self.model)[1]:
+            self.console.print(line)
 
         # Create session
         self.session = Session.create(self.provider_name, self.model)
@@ -2453,6 +2458,16 @@ class ClydeREPL:
         resolved = self._resolve_model(requested)
         if resolved is None:
             return False
+        # Pre-use gate: a local model file that fails the malware scan is not switched to.
+        from src.security import model_gate
+        allowed, lines = model_gate.check_ref(resolved[0].name, resolved[1])
+        for line in lines:
+            self.console.print(line)
+        if not allowed:
+            self.console.print(f"[red]Not switched to {requested}.[/red] "
+                               "[dim]Rescan with /models scan; turn the block off in ~/.clyde/config.json "
+                               "(security.model_scan.block) only if you trust the file.[/dim]")
+            return False
         self.provider, self.model = resolved
         self.provider_name = self.provider.name
         self.session.provider, self.session.model = self.provider_name, self.model
@@ -2819,12 +2834,42 @@ class ClydeREPL:
 
     def _show_models(self, arg: str = "") -> None:
         """/models [all|refresh]: the model picker; `/models local ...` finds downloadable local models
-        that fit this machine."""
+        that fit this machine; `/models scan` scans the on-disk GGUFs for malware."""
         if arg.split(" ", 1)[0] == "local":
             from src.repl import local_models
             local_models.show(self, arg[len("local"):])
             return
+        if arg.split(" ", 1)[0] == "scan":
+            self._scan_local_models(force=len(arg.split()) > 1 and arg.split()[1] == "force")
+            return
         self._pick_model(show_all=arg == "all", refresh=arg == "refresh")
+
+    def _scan_local_models(self, force: bool = False) -> None:
+        """/models scan [force]: scan every local GGUF (Ollama blobs, LM Studio, oMLX, HF cache) for hidden
+        payloads and poisoned chat templates. Results are cached by size+mtime; force rescans."""
+        from src.security import scan_cache
+        from src.security.model_scan import CLEAN, ERROR, MALICIOUS, SUSPICIOUS
+        style = {CLEAN: "green", SUSPICIOUS: "yellow", MALICIOUS: "red", ERROR: "dim"}
+        with self.console.status("[dim]Scanning local model files...[/dim]", spinner="dots"):
+            rows = scan_cache.scan_local_models(force=force)
+        if not rows:
+            self.console.print("[dim]No local GGUF files found (looked in Ollama, LM Studio, oMLX, HF cache).[/dim]")
+            return
+        table = Table(box=None, pad_edge=False, header_style=_CARD_DIM, show_edge=False)
+        for col in ("source", "model", "size", "verdict", "rules hit"):
+            table.add_column(col)
+        for m, r in rows:
+            size = f"{r.size / 2**30:.2f} GB" if r.size >= 2**30 else f"{r.size / 2**20:.1f} MB"
+            detail = "; ".join(f.rule_id for f in r.findings) or (r.error or "—")
+            table.add_row(m.source, m.label, size, f"[{style.get(r.verdict, '')}]{r.verdict}[/]", detail)
+        self.console.print(table)
+        counts = {v: sum(1 for _, r in rows if r.verdict == v) for v in (MALICIOUS, SUSPICIOUS, ERROR, CLEAN)}
+        summary = ", ".join(f"{n} {v.lower()}" for v, n in counts.items() if n)
+        self.console.print(f"[dim]{len(rows)} files scanned{', force' if force else ''} ({summary}). Cache: {scan_cache.cache_path()}[/dim]")
+        for m, r in rows:
+            if r.verdict in (MALICIOUS, SUSPICIOUS):
+                for f in r.findings:
+                    self.console.print(f"  [{style.get(r.verdict)}]{r.verdict}[/] {m.label} — [{f.severity}] {f.rule_id}: {f.message}")
 
     _THINK_LEVELS = ("off", "low", "medium", "high", "on")
 
