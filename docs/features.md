@@ -320,6 +320,24 @@ An MCP server has already started by the time its tools are scanned: the scan de
 sees them. Turn scanning off with `CLYDE_SKILL_SCAN=off` (everything then loads unscanned, which is also how to let in an item that
 `closed` holds back because the scanner keeps failing on it).
 
+## Local model scan (GGUF)
+
+*The weights get checked too, not just the skills.*
+
+`/models scan [force]` scans every GGUF already on this machine — Ollama blobs (via their manifests), LM
+Studio and oMLX folders, the Hugging Face cache, plus any folders in `security.model_scan.extra_dirs` in
+`~/.clyde/config.json` — for hidden malware and poisoned chat templates: PE/ELF/shell/script payloads
+appended after the tensor data or stashed in KV metadata, oversized or oddly-aligned tensors, zeroed
+Q8_0 blocks, and template strings that smuggle in system overrides, tool-call syntax, hidden characters or
+exfiltration URLs. Stdlib-only, no download; a 5 GB model scans in a couple of seconds. Results are cached
+in `~/.clyde/model_scans.json` keyed by size+mtime, so repeat scans are instant and a changed file is
+rescanned (`force` rescans regardless).
+
+Before a local model is used, its file is checked against the cache: a `MALICIOUS` verdict blocks the
+`/model` switch (turn the block off with `security.model_scan.block: false` in `~/.clyde/config.json`),
+a `SUSPICIOUS` one prints its findings, and the startup model gets a warning. Cloud models have no local
+file and pass through. Turn the whole thing off with `security.model_scan.enabled: false`.
+
 ## Interactive REPL
 
 ```text
