@@ -153,6 +153,17 @@ class ModelScanResult:
                           "message": f.message} for f in self.findings],
         }
 
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ModelScanResult":
+        return cls(
+            path=str(data.get("path", "")), verdict=str(data.get("verdict", ERROR)),
+            size=int(data.get("size", 0)), sha256=str(data.get("sha256", "")),
+            error=str(data.get("error", "")),
+            findings=[ModelFinding(str(f.get("rule_id", "")), str(f.get("verdict", SUSPICIOUS)),
+                                   str(f.get("severity", "LOW")), str(f.get("message", "")))
+                      for f in data.get("findings", [])],
+        )
+
 
 class _Truncated(Exception):
     pass
